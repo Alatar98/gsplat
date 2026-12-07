@@ -56,16 +56,16 @@ class GsplatCombinedObject:
         )
         self.scene.put(self.name, splats)
 
-    def move_to(self, position: list[float], wxyz: list[float]):
+    def move_to(self, position: torch.Tensor, wxyz: torch.Tensor):
         """
         Move the object in the scene.
         """
-        position_t = torch.tensor(position, device=self.scene.splats["means"].device, dtype=torch.float64)
-        xyzw_t = torch.tensor([wxyz[1], wxyz[2], wxyz[3], wxyz[0]], device=self.scene.splats["means"].device, dtype=torch.float64)  # convert xyzw to wxyz
+        #print(f"Moving object {self.name} to position {position} and wxyz {wxyz}.")
+        #print(f"Origin position: {self.origin}, origin wxyz: {self.xyzw_origin}")
         old_position = self.position
         old_xyzw = self.xyzw
-        self.position = position_t - self.origin
-        self.xyzw = quat.quat_multiply(xyzw_t.unsqueeze(0), quat.quat_inverse(self.xyzw_origin.unsqueeze(0))).squeeze(0)
+        self.position = position
+        self.xyzw = wxyz
         
         # Calculate the transformation needed
         todo_xyzw = quat.quat_multiply(self.xyzw.unsqueeze(0), quat.quat_inverse(old_xyzw.unsqueeze(0)))

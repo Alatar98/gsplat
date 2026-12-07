@@ -46,10 +46,14 @@ class GsplatCombinedObject_viser(GsplatCombinedObject):
         self.parent=parent
         self.enabled = True
         self.movable = True
-        self.path = None
+        self.path = []
         self.folder_handle = None
 
         super().__init__(name, ply_file, parent.scene)
+
+        #adjust for viser rotation
+        #viser_rotation = torch.tensor([0.0, 0.0, 1.0, 0.0], device=self.scene.splats["means"].device, dtype=torch.float64)
+        #self.xyzw_origin = quat.quat_multiply(self.xyzw_origin.unsqueeze(0), viser_rotation.unsqueeze(0)).squeeze(0)
 
         self.parent.rerender(None)
         
@@ -63,7 +67,6 @@ class GsplatCombinedObject_viser(GsplatCombinedObject):
         self.folder_handle = folder_handle
         with folder_handle:
 
-            divider = server.gui.add_divider()
             show_button = server.gui.add_checkbox(
                 f"Show",
                 initial_value=self.enabled,
@@ -105,13 +108,17 @@ class GsplatCombinedObject_viser(GsplatCombinedObject):
             @mover.on_update
             def _(_) -> None:
                 if move_button.value:
-                    self.move_to(mover.position, mover.wxyz)
+                    position_t = torch.tensor(mover.position, device=self.scene.splats["means"].device, dtype=torch.float64)
+                    xyzw_t = torch.tensor([mover.wxyz[1], mover.wxyz[2], mover.wxyz[3], mover.wxyz[0]], device=self.scene.splats["means"].device, dtype=torch.float64)  # convert xyzw to wxyz
+                    position = position_t - self.origin
+                    xyzw = quat.quat_multiply(xyzw_t.unsqueeze(0), quat.quat_inverse(self.xyzw_origin.unsqueeze(0))).squeeze(0)
+                    self.move_to(position, xyzw)
                     self.parent.rerender(None)
                 else:
                     self.origin = torch.tensor(mover.position, device=self.scene.splats["means"].device,dtype=torch.float64) - self.position
                     mover_xyzw = torch.tensor([mover.wxyz[1], mover.wxyz[2], mover.wxyz[3], mover.wxyz[0]], device=self.scene.splats["means"].device,dtype=torch.float64)  # convert xyzw to wxyz
                     mover_xyzw = mover_xyzw.reshape(1, 4)
-                    self.xyzw_origin = quat.quat_multiply(mover_xyzw, quat.quat_inverse(self.xyzw.unsqueeze(0))).squeeze(0) # convert xyzw to wxyz
+                    self.xyzw_origin = quat.quat_multiply(mover_xyzw, quat.quat_inverse(self.xyzw.unsqueeze(0))).squeeze(0)
                 
 
 
@@ -140,6 +147,11 @@ class GsplatCombinedObject_viser(GsplatCombinedObject):
             def _(_) -> None:
                 # Add a keyframe for the object in the scene.
                 print(f"Add a keyframe for the object {self.name}.")
+                self.path.append({
+                    "position": self.position.tolist(),
+                    "xyzw": self.xyzw.tolist(),
+                    "scale": scale_slider.value,
+                })
 
 
             clear_keyframes_button = server.gui.add_button(
@@ -171,6 +183,18 @@ class GsplatCombinedObject_viser(GsplatCombinedObject):
             def _(_) -> None:
                 # Save keyframes for the object in the scene.
                 print(f"Save keyframes for the object {self.name}.")
+                print(f"ADJUST ply_file! Currently has temp file path. Should be the original path to the ply file.")
+                file_path = self.parent.output_dir / f"object_paths/{self.name}_path.json"
+                file_path.parent.mkdir(parents=True, exist_ok=True)
+                header = {
+                    "name": self.name,
+                    "ply_file": self.ply_file,
+                    "origin": self.origin.tolist(),
+                    "xyzw_origin": self.xyzw_origin.tolist(),
+                }
+                import json
+                with open(file_path, "w") as f:
+                    json.dump({"header": header, "path": self.path}, f, indent=4)
 
 
             remove_button = server.gui.add_button(
@@ -367,6 +391,7 @@ class GsplatCombinedViewer(Viewer):
                             temp_file_path = f.name
                         new_object_name = object_name_field.value
                         new_object_state = GsplatCombinedObject_viser(new_object_name, temp_file_path, self)
+                        
                         obj_folder = server.gui.add_folder(new_object_name)
                         new_object_state.populate_gui(server, obj_folder)
                     add_object_button.disabled = False
