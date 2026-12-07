@@ -21,6 +21,8 @@ from .base import Scene
 
 from ...geometry.functional import quaternion as quat
 
+CORRECT_SH_ROTATION = True
+
 class GaussianScene(Scene):
     """Wrapper around Gaussian splat parameters and extra signal data."""
 
@@ -191,14 +193,31 @@ class GaussianScene(Scene):
             quats_splats_new = quats_splats_new[:, [3,0,1,2]]  # wxyz to xyzw
             self.splats["quats"][mask] = quats_splats_new
             self.splats["means"][mask] = quat.quat_rotate_vector(quart_same_dim, self.splats["means"][mask])
-            #TODO: adjust view dependent colours
+            if CORRECT_SH_ROTATION:
+                sh_degree = int((self.splats["colors"].shape[-2])**0.5) - 1
+                if sh_degree >= 1:
+                    rotmat = quat.quat_to_matrix(quart.unsqueeze(0)).squeeze() # [3,3]
+                    P = torch.tensor([[0, 0, 1], [1, 0, 0], [0, 1, 0]],dtype=rotmat.dtype, device=rotmat.device) # [3,3]
+                    permuted_rotmat = P.inverse() @ rotmat @ P
+                    #permuted_rotmat = rotmat
+                    from e3nn import o3
+                    import einops
+                    rot = o3._rotation.matrix_to_angles(permuted_rotmat.cpu())
+                    new_colors = self.splats["colors"][mask]
+                    for i in range(1, sh_degree + 1):
+                        D = o3.wigner_D(i,rot[0],-rot[1],rot[2]).to(device=permuted_rotmat.device, dtype=permuted_rotmat.dtype) # [2i+1,2i+1]
+                        shs = new_colors[:, i**2:(i+1)**2, :] # [N, K, 3]
+                        shs = einops.rearrange(shs, "n k c -> n c k") # [N, 3, K]
+                        shs = einops.einsum(D, shs, "... i j, ... j -> ... i") # [N, 3, K]
+                        shs = einops.rearrange(shs, "n c k -> n k c") # [N, K, 3]
+                        new_colors[:, i**2:(i+1)**2, :] = shs
+                    self.splats["colors"][mask] = new_colors
+                    
         if not torch.equal(trans, torch.zeros(3, device=self.splats["means"].device)):
             trans = trans.to(dtype=self.splats["means"].dtype)
             self.splats["means"][mask] = self.splats["means"][mask] + trans
             
         
-
-
 
     def remove_component(self, component: str | int) -> None:
         """Remove a component and its associated splats and signal data."""

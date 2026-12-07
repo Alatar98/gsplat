@@ -21,6 +21,8 @@ requires = [
     "torch>=2.7",
     "numpy",
     "rich",
+    "e3nn",
+    "einops"
 ]
 build-backend = "setuptools.build_meta"
 
