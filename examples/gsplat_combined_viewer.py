@@ -112,7 +112,7 @@ class GsplatCombinedObject_viser(GsplatCombinedObject):
                     xyzw_t = torch.tensor([mover.wxyz[1], mover.wxyz[2], mover.wxyz[3], mover.wxyz[0]], device=self.scene.splats["means"].device, dtype=torch.float64)  # convert xyzw to wxyz
                     position = position_t - self.origin
                     xyzw = quat.quat_multiply(xyzw_t.unsqueeze(0), quat.quat_inverse(self.xyzw_origin.unsqueeze(0))).squeeze(0)
-                    self.move_to(position, xyzw)
+                    self.move_to(position, xyzw, correct_sh=False)
                     self.parent.rerender(None)
                 else:
                     self.origin = torch.tensor(mover.position, device=self.scene.splats["means"].device,dtype=torch.float64) - self.position

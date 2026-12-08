@@ -21,7 +21,6 @@ from .base import Scene
 
 from ...geometry.functional import quaternion as quat
 
-CORRECT_SH_ROTATION = True
 
 class GaussianScene(Scene):
     """Wrapper around Gaussian splat parameters and extra signal data."""
@@ -166,7 +165,7 @@ class GaussianScene(Scene):
         }
 
     @ torch.no_grad()
-    def transform(self, component: str | int, trans: torch.Tensor = torch.zeros(3), quart: torch.Tensor = torch.tensor([0.0, 0.0, 0.0, 1.0]), scale: torch.Tensor = torch.ones(3)) -> None:
+    def transform(self, component: str | int, trans: torch.Tensor = torch.zeros(3), quart: torch.Tensor = torch.tensor([0.0, 0.0, 0.0, 1.0]), scale: torch.Tensor = torch.ones(3), correct_sh: bool = True) -> None:
         """Apply a rigid transform to the splats of a component.
 
         Args:
@@ -174,48 +173,46 @@ class GaussianScene(Scene):
             trans: translation vector of shape [3]
             quart: quaternion of shape [4] representing rotation xyzw
             scale: scale vector of shape [3]
+            correct_sh: whether to correct the spherical harmonics for the rotation
+                        if False once the view dependent colors will not be correct anymore unless the object is rotated back to its original orientation.
+                        This is a very expensive operation (nerf garden ~x15) and should be off for previewing and on for final render.
         """
         component_id = self._component_id(component)
         mask = self.component_index == component_id
+        rows = mask.nonzero(as_tuple=True)[0]
         scale = scale.to(device=self.splats["means"].device)
         quart = quart.to(device=self.splats["means"].device)
         trans = trans.to(device=self.splats["means"].device)
         if not torch.equal(scale, torch.tensor([1.0, 1.0, 1.0],device=self.splats["means"].device)):
             scale = scale.to(dtype=self.splats["means"].dtype)
-            self.splats["means"][mask] = self.splats["means"][mask] * scale
-            self.splats["scales"][mask] = self.splats["scales"][mask] + scale.log()
+            self.splats["means"][rows] = self.splats["means"][rows] * scale
+            self.splats["scales"][rows] = self.splats["scales"][rows] + scale.log()
         if not torch.equal(quart, torch.tensor([0.0, 0.0, 0.0, 1.0],device=self.splats["means"].device)):
             quart = quart.to(dtype=self.splats["quats"].dtype)
             quart_same_dim = quart.reshape(1, 4).expand(int(mask.sum()), -1)
-            quats_splats = self.splats["quats"][mask]
-            quats_splats = quats_splats[:, [1,2,3,0]]  # xyzw to wxyz
-            quats_splats_new = quat.quat_multiply(quart_same_dim, quats_splats)
-            quats_splats_new = quats_splats_new[:, [3,0,1,2]]  # wxyz to xyzw
-            self.splats["quats"][mask] = quats_splats_new
-            self.splats["means"][mask] = quat.quat_rotate_vector(quart_same_dim, self.splats["means"][mask])
-            if CORRECT_SH_ROTATION:
+            quats_splats = self.splats["quats"][rows][:, [1,2,3,0]]  # xyzw to wxyz
+            quats_splats = quat.quat_multiply(quart_same_dim, quats_splats)
+            self.splats["quats"][rows] = quats_splats[:, [3,0,1,2]]  # wxyz to xyzw
+            self.splats["means"][rows] = quat.quat_rotate_vector(quart_same_dim, self.splats["means"][rows])
+            if correct_sh:
                 sh_degree = int((self.splats["colors"].shape[-2])**0.5) - 1
                 if sh_degree >= 1:
                     rotmat = quat.quat_to_matrix(quart.unsqueeze(0)).squeeze() # [3,3]
+                    # Permute the rotation matrix to account for the different coordinate system
                     P = torch.tensor([[0, 0, 1], [1, 0, 0], [0, 1, 0]],dtype=rotmat.dtype, device=rotmat.device) # [3,3]
                     permuted_rotmat = P.inverse() @ rotmat @ P
-                    #permuted_rotmat = rotmat
                     from e3nn import o3
                     import einops
                     rot = o3._rotation.matrix_to_angles(permuted_rotmat.cpu())
-                    new_colors = self.splats["colors"][mask]
                     for i in range(1, sh_degree + 1):
                         D = o3.wigner_D(i,rot[0],-rot[1],rot[2]).to(device=permuted_rotmat.device, dtype=permuted_rotmat.dtype) # [2i+1,2i+1]
-                        shs = new_colors[:, i**2:(i+1)**2, :] # [N, K, 3]
-                        shs = einops.rearrange(shs, "n k c -> n c k") # [N, 3, K]
-                        shs = einops.einsum(D, shs, "... i j, ... j -> ... i") # [N, 3, K]
-                        shs = einops.rearrange(shs, "n c k -> n k c") # [N, K, 3]
-                        new_colors[:, i**2:(i+1)**2, :] = shs
-                    self.splats["colors"][mask] = new_colors
+                        shs = self.splats["colors"][rows, i**2:(i+1)**2, :] # [N, K, 3]
+                        shs = einops.einsum(D, shs, " i j, ... j c -> ... i c") # [N, K, 3]
+                        self.splats["colors"][rows, i**2:(i+1)**2, :] = shs
                     
         if not torch.equal(trans, torch.zeros(3, device=self.splats["means"].device)):
             trans = trans.to(dtype=self.splats["means"].dtype)
-            self.splats["means"][mask] = self.splats["means"][mask] + trans
+            self.splats["means"][rows] = self.splats["means"][rows] + trans
             
         
 

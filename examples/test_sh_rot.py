@@ -136,6 +136,9 @@ def render_rotate(ply: str, output_dir: str):
     rotated_c2w[:3, 3] = quat.quat_rotate_vector(rot_as_quat, rotated_c2w[:3, 3])
     img2 = viewer_render_fn(K, rotated_c2w, gaussian_scene)
 
+    dist = torch.norm(img1 - img2)
+    print(f"Distance between original and rotated render: {dist}")
+
     import matplotlib.pyplot as plt
     plt.rcParams['savefig.directory'] = str(Path(output_dir).resolve())
     plt.subplot(2, 1, 1)

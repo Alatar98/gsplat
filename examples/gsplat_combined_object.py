@@ -56,7 +56,7 @@ class GsplatCombinedObject:
         )
         self.scene.put(self.name, splats)
 
-    def move_to(self, position: torch.Tensor, wxyz: torch.Tensor):
+    def move_to(self, position: torch.Tensor, wxyz: torch.Tensor, correct_sh: bool = True):
         """
         Move the object in the scene.
         """
@@ -78,7 +78,7 @@ class GsplatCombinedObject:
         offset_adjust = quat.quat_rotate_vector(todo_xyzw, self.position.unsqueeze(0))
         todo_position_offset_adjust = todo_position_origin_adjust - offset_adjust.squeeze(0) + self.position.unsqueeze(0)
         
-        self.scene.transform(self.name, trans=todo_position_offset_adjust, quart=todo_xyzw.squeeze(0))
+        self.scene.transform(self.name, trans=todo_position_offset_adjust, quart=todo_xyzw.squeeze(0), correct_sh=correct_sh)
 
     def adjust_scale(self, scale: list[float]):
         """
