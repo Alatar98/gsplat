@@ -99,13 +99,6 @@ def get_canonical_rays(H: int, W: int, tan_fovx: float, tan_fovy: float) -> torc
     # NOTE: it is not normalized
     return camera_dirs.cuda()
 
-def getWorld2ViewTorch(R: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-    Rt = torch.zeros((4, 4), device=R.device)
-    Rt[:3, :3] = R[:3, :3].T
-    Rt[:3, 3] = t
-    Rt[3, 3] = 1.0
-    return Rt
-
 # inverse the mapping from https://github.com/NVlabs/nvdiffrec/blob/dad3249af8ede96c7dd72c30328272117fabb710/render/light.py#L22
 def get_envmap_dirs(res: List[int] = [256, 512]) -> torch.Tensor:
     gy, gx = torch.meshgrid(
@@ -150,7 +143,6 @@ def get_depth_cubemap(
     canonical_rays = get_canonical_rays(H=res, W=res, tan_fovx=1.0, tan_fovy=1.0)  # [HW, 3]
     norm = torch.norm(canonical_rays, p=2, dim=-1).reshape(res, res, 1)  # [H, W]
 
-    bg_color = torch.zeros([3, res, res], device="cuda")
     rotations: List[torch.Tensor] = [
         torch.tensor(
             [
@@ -210,29 +202,18 @@ def get_depth_cubemap(
     )
 
     depth_cubemap = []
+    K = torch.tensor(
+        [
+            [res / 2.0, 0.0, res / 2.0],
+            [0.0, res / 2.0, res / 2.0],
+            [0.0, 0.0, 1.0],
+        ],
+        device=gaussians["means"].device,
+    )
     for r_idx, rotation in enumerate(rotations):
         c2w = rotation
         c2w[:3, 3] = torch.tensor(position).cuda()
-        #w2c = torch.inverse(c2w)
-        #T = w2c[:3, 3]
-        #R = w2c[:3, :3].T
-        #world_view_transform = getWorld2ViewTorch(R, T).transpose(0, 1)
-        #full_proj_transform = (
-        #    world_view_transform.unsqueeze(0).bmm(projection_matrix.unsqueeze(0))
-        #).squeeze(0)
-        #camera_center = world_view_transform.inverse()[3, :3]
-        K = torch.tensor(
-            [
-                [res / 2.0, 0.0, res / 2.0],
-                [0.0, res / 2.0, res / 2.0],
-                [0.0, 0.0, 1.0],
-            ],
-            device=gaussians["means"].device,
-        )
-
-
         depth_map = get_depth_map(gaussians, c2w.cpu().numpy(), K).squeeze(-1)  # [H, W]
-        #depth_map = get_depth_map(gaussians, full_proj_transform.cpu().numpy(), K).squeeze(-1)  # [H, W]
         depth_cubemap.append(depth_map.permute(1, 2, 0) * norm)
         #depth_cubemap.append(depth_map.permute(1, 2, 0))
 
@@ -308,10 +289,20 @@ def sample_cubemap_torch(cubemap, dirs):
     return result if had_channel else result.squeeze(-1)
 
 
-
-def get_lighting(gaussian_scene, light_position, c2w, K) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+def get_closest_depth(light_position, splats, query_dirs):
     """
-    Add lighting to the rendered image.
+    Get the closest depth from the depth cubemap for the given query directions.
+    """
+    depth_cubemap = get_depth_cubemap(
+        gaussians=splats, position=light_position, res=256
+    )  # [6, res, res, 1]
+    closest_depth = sample_cubemap_torch(depth_cubemap, query_dirs.squeeze(0))
+    return closest_depth
+
+
+def get_lighting(gaussian_scene, light_position, c2w, K) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """
+    Calculate the shadow_map
     """
     #canonical_rays = gaussian_scene.get_canonical_rays()
     fovx = math.atan(K[0, 2] / K[0, 0])
@@ -334,42 +325,19 @@ def get_lighting(gaussian_scene, light_position, c2w, K) -> Tuple[torch.Tensor, 
     points = (
         -view_dirs.reshape(-1, 3) * norm.reshape(-1, 1) * depth_map.reshape(-1, 1) + c2w[:3, 3]
     ).contiguous()  # [HW, 3]
-    depth_cubemap = get_depth_cubemap(
-        gaussians=gaussian_scene.splats, position=light_position, res=256
-    )  # [6, res, res, 1]
     light_position_t = torch.tensor(light_position, dtype=torch.float32)
     to_light = (light_position_t[None, ...] - points).reshape(H, W, 3)  # [H, W, 3]
     distance_to_light = torch.norm(to_light, p=2, dim=-1).reshape(H, W, 1).cuda()
     query_dirs = F.normalize(-to_light, p=2, dim=-1)  # [H, W, 3]
-    #print(distance_to_light)
     query_dirs = query_dirs.cuda()
     query_dirs = query_dirs.to(torch.float32)
-    #print("Query dirs shape: ", query_dirs.shape)
-    #closest_depth = torch.nn.functional.grid_sample(
-    #    depth_cubemap[None, ...], query_dirs[None, ...].contiguous(), mode="bilinear", padding_mode="zeros", align_corners=False
-    #)
-    closest_depth = sample_cubemap_torch(depth_cubemap, query_dirs.squeeze(0))
-    #print("Closest depth shape: ", closest_depth.shape)
 
-    #closest_depth = dr.texture(
-    #    depth_cubemap[None, ...],
-    #    query_dirs[None, ...].contiguous(),
-    #    filter_mode="linear",
-    #    filter_mode="nearest",
-    #    boundary_mode="cube",
-    #)[
-    #    0
-    #]  # [H, W, 1]
+    closest_depth = get_closest_depth(light_position, gaussian_scene.splats, query_dirs)
 
     threshold = 2e-1
-    #threshold = 1e-2
     shadow = (distance_to_light - threshold > closest_depth).float().permute(2, 0, 1)
 
-
-
-    #print("Returning a shadow map with shape: ", shadow.shape)
-    
-    return shadow, distance_to_light, closest_depth, depth_cubemap
+    return shadow, distance_to_light, closest_depth
 
 
 

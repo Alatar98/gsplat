@@ -185,15 +185,10 @@ def render_video(ply, output_dir, objects, camera_path):
             renders = render.cpu().numpy()
         else:
             K_T = torch.from_numpy(K).float().to(device)
-            shadow, distance_to_light, closest_depth, depth_cubemap = get_lighting(gaussian_scene, light_position, camera_c2w, K_T)
+            shadow, distance_to_light, closest_depth = get_lighting(gaussian_scene, light_position, camera_c2w, K_T)
             shadow = shadow.squeeze(0)
-            print("Shadow shape: ", shadow.shape)
-            print("Distance to light shape: ", distance_to_light.shape)
-            print("Renders shape: ", render.shape)
-            print("Closest depth shape: ", closest_depth.shape)
             max_distance = distance_to_light.max()
             min_distance = distance_to_light.min()
-            print(f"Distance to light: min {min_distance}, max {max_distance}")
             renders = render * (distance_to_light / max_distance)
 
             dist_to_loght_path = Path(output_dir) / ply_name / f"distance_to_light/distance_to_light_{i:04d}.png"
@@ -203,12 +198,6 @@ def render_video(ply, output_dir, objects, camera_path):
             closest_depth_path = Path(output_dir) / ply_name / f"closest_depth/closest_depth_{i:04d}.png"
             closest_depth_path.parent.mkdir(parents=True, exist_ok=True)
             plt.imsave(closest_depth_path, closest_depth.squeeze().cpu().numpy(), cmap='viridis')
-
-            depth_cubemap = depth_cubemap.squeeze().cpu().numpy()
-            combined_img = np.concatenate(depth_cubemap, axis=1)
-            cubemap_path = Path(output_dir) / ply_name / f"depth_cubemap/depth_cubemap_{i:04d}.png"
-            cubemap_path.parent.mkdir(parents=True, exist_ok=True)
-            plt.imsave(cubemap_path, combined_img, cmap='viridis')
 
             renders = torch.where((shadow == 0.0).unsqueeze(-1), render, render * 0.2)
             renders = renders.cpu().numpy()
