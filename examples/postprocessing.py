@@ -53,7 +53,7 @@ def get_depth_map(splats, c2w, K) -> torch.Tensor:
         eps2d=0.0,
         backgrounds=torch.tensor([BG_COLOR], device=device)
         / 255.0,
-        render_mode="D",
+        render_mode="ED",
         rasterize_mode=RASTERIZE_MODE,
         camera_model=CAMERA_MODEL,
         packed=False,
@@ -193,13 +193,6 @@ def get_depth_cubemap(
             ],
         ).cuda(),  # lookAt(torch.tensor([0, 0, 0]), torch.tensor([0.0, 0.0, 1.0]), torch.tensor([0.0, -1.0, 0.0]))  [eye, center, up]
     ]
-    zfar = FAR_PLANE
-    znear = NEAR_PLANE
-    projection_matrix = (
-        getProjectionMatrix(znear=znear, zfar=zfar, fovX=np.pi * 0.5, fovY=np.pi * 0.5)
-        .transpose(0, 1)
-        .cuda()
-    )
 
     depth_cubemap = []
     K = torch.tensor(
@@ -340,9 +333,136 @@ def get_lighting(gaussian_scene, light_position, c2w, K) -> Tuple[torch.Tensor, 
     return shadow, distance_to_light, closest_depth
 
 
+def get_object_map(scene, camera_c2w, K_T):
+    splats = scene.splats
+    device = splats["means"].device
+    height = K_T[1, 2] * 2.0
+    width = K_T[0, 2] * 2.0
+    height = int(height)
+    width = int(width)
+    c2w = torch.from_numpy(camera_c2w).float().to(device)
+    viewmat = c2w.inverse().contiguous()
 
-def get_metallic_map():
-    pass
+
+    render_kwargs = dict(
+        viewmats=viewmat[None],
+        Ks=K_T[None],
+        width=width,
+        height=height,
+        sh_degree=None,
+        near_plane=NEAR_PLANE,
+        far_plane=FAR_PLANE,
+        radius_clip=RADIUS_CLIP,
+        eps2d=0.0,
+        colors=scene.component_index.unsqueeze(-1).expand(-1, 3).float().to(device),
+        backgrounds=torch.tensor([BG_COLOR], device=device)
+        / 255.0,
+        rasterize_mode=RASTERIZE_MODE,
+        camera_model=CAMERA_MODEL,
+        packed=False,
+        with_ut=WITH_UT,
+        with_eval3d=WITH_EVAL3D,
+    )
+
+    with torch.inference_mode():
+        object_map, render_alphas_out, render_info = rasterization(
+            splats["means"],
+            splats["quats"],
+            splats["scales"].exp(),
+            splats["opacities"].sigmoid(),
+            **render_kwargs,
+        )
+    object_map = object_map.squeeze(0)
+    print(f"object_map shape: {object_map.shape}")
+    return object_map
+
+def load_metallic_and_normal_from_ply(ply_path):
+    from plyfile import PlyData
+
+
+    ply = PlyData.read(ply_path)
+    vertex = ply.elements[0]
+    metallic = vertex.data['metallic']
+    normals = np.stack([vertex.data['normal_0'], vertex.data['normal_1'], vertex.data['normal_2']], axis=-1)
+
+    return metallic, normals
+
+
+def get_metallic_map(scene, ply, camera_c2w, K_T, objects_data=None, i = None):
+    metallic, normal = load_metallic_and_normal_from_ply(ply)
+    # Process the metallic and normal maps based on the scene and camera parameters
+    import json
+    if objects_data is not None:
+        if i is None:
+            raise ValueError("Frame index 'i' must be provided when 'objects_data' is not None.")
+        for obj in objects_data:
+            obj_metallic, obj_normal = load_metallic_and_normal_from_ply(obj["header"]["ply_file"])
+            #rotate normals according to object rotation
+            #xyzw_origin = torch.tensor(obj["header"]["xyzw_origin"], device="cuda", dtype=torch.float64)
+            #xyzw_origin = quat.quat_inverse(xyzw_origin.unsqueeze(0)).squeeze(0)
+            #viser_rotation = torch.tensor([0.0, 0.0, 0.0, 1.0], device="cuda", dtype=torch.float64)
+            #xyzw_origin = quat.quat_multiply(viser_rotation.unsqueeze(0), xyzw_origin.unsqueeze(0)).squeeze(0)
+            new_xyzw_t = torch.tensor(obj["path"][i]["xyzw"], device="cuda", dtype=torch.float64)
+            total_rotation = new_xyzw_t
+            #total_rotation = quat.quat_multiply(new_xyzw_t.unsqueeze(0), xyzw_origin.unsqueeze(0))
+            total_rotation = total_rotation.repeat(obj_normal.shape[0], 1)
+            obj_normal_rotated = quat.quat_rotate_vector(total_rotation, torch.tensor(obj_normal, device="cuda", dtype=torch.float64)).squeeze(0).cpu().numpy()
+            # append to metallic and normal maps
+            #print(f"shape normal: {normal.shape}, shape obj_normal_rotated: {obj_normal_rotated.shape}")
+            metallic = np.concatenate((metallic, obj_metallic), axis=0)
+            normal = np.concatenate((normal, obj_normal_rotated), axis=0)
+    splats = scene.splats
+    device = splats["means"].device
+    height = K_T[1, 2] * 2.0
+    width = K_T[0, 2] * 2.0
+    height = int(height)
+    width = int(width)
+    c2w = torch.from_numpy(camera_c2w).float().to(device)
+    viewmat = c2w.inverse().contiguous()
+
+    render_kwargs = dict(
+        viewmats=viewmat[None],
+        Ks=K_T[None],
+        width=width,
+        height=height,
+        sh_degree=None,
+        near_plane=NEAR_PLANE,
+        far_plane=FAR_PLANE,
+        radius_clip=RADIUS_CLIP,
+        eps2d=0.0,
+        backgrounds=torch.tensor([BG_COLOR], device=device)
+        / 255.0,
+        rasterize_mode=RASTERIZE_MODE,
+        camera_model=CAMERA_MODEL,
+        packed=False,
+        with_ut=WITH_UT,
+        with_eval3d=WITH_EVAL3D,
+    )
+
+    with torch.inference_mode():
+        metallic_map, render_alphas_out, render_info = rasterization(
+            splats["means"],
+            splats["quats"],
+            splats["scales"].exp(),
+            splats["opacities"].sigmoid(),
+            torch.from_numpy(metallic).float().to(device).unsqueeze(-1).expand(-1, 3),
+            **render_kwargs,
+        )
+        normal_map, render_alphas_out, render_info = rasterization(
+            splats["means"],
+            splats["quats"],
+            splats["scales"].exp(),
+            splats["opacities"].sigmoid(),
+            torch.from_numpy(normal).float().to(device),
+            **render_kwargs,
+        )
+    normal_map = normal_map.squeeze(0)
+    print(f"normal_map shape: {normal_map.shape}")
+    metallic_map = metallic_map.squeeze(0)
+    print(f"metallic_map shape: {metallic_map.shape}")
+
+    return metallic_map, normal_map
+    
 
 def get_reflections():
     pass

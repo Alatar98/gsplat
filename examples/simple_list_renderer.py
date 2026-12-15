@@ -14,7 +14,7 @@ from gsplat.rendering import rasterization
 
 import gsplat.geometry.functional.quaternion as quat
 
-from postprocessing import get_lighting
+import postprocessing as pp
 
 import matplotlib.pyplot as plt
 
@@ -177,6 +177,8 @@ def render_video(ply, output_dir, objects, camera_path):
         camera_c2w = camera_c2w @ np.diag([1, -1, -1, 1])
         camera_c2w[0:3, 3] = camera_c2w[0:3, 3] * 10.0
 
+        K_T = torch.from_numpy(K).float().to(device)
+
         render = viewer_render_fn(K, camera_c2w, gaussian_scene)
 
         light_position = np.array([-2.53230335, 1.39110646, -1.51718393], dtype=np.float32)
@@ -184,8 +186,8 @@ def render_video(ply, output_dir, objects, camera_path):
         if light_position is None:
             renders = render.cpu().numpy()
         else:
-            K_T = torch.from_numpy(K).float().to(device)
-            shadow, distance_to_light, closest_depth = get_lighting(gaussian_scene, light_position, camera_c2w, K_T)
+            
+            shadow, distance_to_light, closest_depth = pp.get_lighting(gaussian_scene, light_position, camera_c2w, K_T)
             shadow = shadow.squeeze(0)
             max_distance = distance_to_light.max()
             min_distance = distance_to_light.min()
@@ -207,7 +209,33 @@ def render_video(ply, output_dir, objects, camera_path):
             shd_img_path.parent.mkdir(parents=True, exist_ok=True)
             plt.imsave(shd_img_path, shadow.cpu().numpy(), cmap='gray')
             #print(f"Saved shadow frame {i} to {shd_img_path}")
+
+        metallic = True
+        if metallic:
+            metallic_map, normal_map = pp.get_metallic_map(gaussian_scene, ply, camera_c2w, K_T, objects_data=objects_data, i=i)
+            obj_map = pp.get_object_map(gaussian_scene, camera_c2w, K_T)
+
+            obj_map_path = Path(output_dir) / ply_name / f"object_map/object_map_{i:04d}.png"
+            obj_map_path.parent.mkdir(parents=True, exist_ok=True)
+            plt.imsave(obj_map_path, obj_map.cpu().numpy(), cmap='viridis')
+            #print(f"Saved object map frame {i} to {obj_map_path}")
             
+            metallic_map = metallic_map - metallic_map.min()
+            metallic_map = metallic_map / (metallic_map.max()-metallic_map.min())
+            metallic_map = metallic_map.clamp(0, 1)
+            normal_map = (normal_map + 1.0) / 2.0
+            normal_map = normal_map.clamp(0, 1)
+
+            metallic_map_path = Path(output_dir) / ply_name / f"metallic_map/metallic_map_{i:04d}.png"
+            metallic_map_path.parent.mkdir(parents=True, exist_ok=True)
+            plt.imsave(metallic_map_path, metallic_map.cpu().numpy(), cmap='viridis')
+            #print(f"Saved metallic map frame {i} to {metallic_map_path}")
+
+            normal_map_path = Path(output_dir) / ply_name / f"normal_map/normal_map_{i:04d}.png"
+            normal_map_path.parent.mkdir(parents=True, exist_ok=True)
+            plt.imsave(normal_map_path, normal_map.cpu().numpy(), cmap='viridis')
+            #print(f"Saved normal map frame {i} to {normal_map_path}")
+
         #save depth image
 
         #TODO s:
@@ -242,7 +270,38 @@ def render_video(ply, output_dir, objects, camera_path):
         video_writer.release()
         print(f"Saved video to {video_path}")
 
+    video_objects_path = Path(output_dir) / ply_name / f"video_objects.mp4"
+    frame_files = sorted((Path(output_dir) / ply_name / "object_map").glob("object_map_*.png"))
+    if frame_files:
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        video_writer = cv2.VideoWriter(str(video_objects_path), fourcc, 30, (width, height))
+        for frame_file in frame_files:
+            frame = cv2.imread(str(frame_file))
+            video_writer.write(frame)
+        video_writer.release()
+        print(f"Saved object map video to {video_objects_path}")
 
+    video_metallic_path = Path(output_dir) / ply_name / f"video_metallic.mp4"
+    frame_files = sorted((Path(output_dir) / ply_name / "metallic_map").glob("metallic_map_*.png"))
+    if frame_files:
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        video_writer = cv2.VideoWriter(str(video_metallic_path), fourcc, 30, (width, height))
+        for frame_file in frame_files:
+            frame = cv2.imread(str(frame_file))
+            video_writer.write(frame)
+        video_writer.release()
+        print(f"Saved metallic map video to {video_metallic_path}")
+
+    video_normal_path = Path(output_dir) / ply_name / f"video_normal.mp4"
+    frame_files = sorted((Path(output_dir) / ply_name / "normal_map").glob("normal_map_*.png"))
+    if frame_files:
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        video_writer = cv2.VideoWriter(str(video_normal_path), fourcc, 30, (width, height))
+        for frame_file in frame_files:
+            frame = cv2.imread(str(frame_file))
+            video_writer.write(frame)
+        video_writer.release()
+        print(f"Saved normal map video to {video_normal_path}")
 
 
 
