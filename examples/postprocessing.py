@@ -456,7 +456,10 @@ def get_metallic_map(scene, ply, camera_c2w, K_T, objects_data=None, i = None):
             torch.from_numpy(normal).float().to(device),
             **render_kwargs,
         )
+    
+    
     normal_map = normal_map.squeeze(0)
+    normal_map = F.normalize(normal_map, p=2, dim=-1)
     print(f"normal_map shape: {normal_map.shape}")
     metallic_map = metallic_map.squeeze(0)
     print(f"metallic_map shape: {metallic_map.shape}")
@@ -464,7 +467,106 @@ def get_metallic_map(scene, ply, camera_c2w, K_T, objects_data=None, i = None):
     return metallic_map, normal_map
     
 
-def get_reflections():
-    pass
+def get_ssr(img, depth_map, normal_map, camera_c2w, K_T):
+    H,W = normal_map.shape[0], normal_map.shape[1]
+    tan_fovx = math.tan(math.atan(K_T[0, 2] / K_T[0, 0]))
+    tan_fovy = math.tan(math.atan(K_T[1, 2] / K_T[1, 1]))
+    # Get the reflection directions based on the camera and normal map
+    c2w = torch.from_numpy(camera_c2w).float().to(normal_map.device)
+    canonical_rays = get_canonical_rays(H=H, W=W, tan_fovx=tan_fovx, tan_fovy=tan_fovy).cuda()  # [HW, 3]
+    norm = torch.norm(canonical_rays, p=2, dim=-1).reshape(H, W, 1).cuda()  # [H, W]
+    view_dirs = -((canonical_rays[:, None, :] * c2w[None, :3, :3]).sum(dim=-1).reshape(H, W, 3)).cuda()  # [H, W, 3]
+    view_dirs = F.normalize(view_dirs, p=2, dim=-1)
+    print(f"view_dirs shape: {view_dirs.shape}, normal_map shape: {normal_map.shape}")
+    reflection_dirs = view_dirs - 2 * (view_dirs * normal_map) * normal_map  # [H, W, 3]
+    reflection_dirs = F.normalize(reflection_dirs, p=2, dim=-1)
+    view_dirs = -(
+            (F.normalize(canonical_rays[:, None, :], p=2, dim=-1) * c2w[None, :3, :3])  # [HW, 3, 3]
+            .sum(dim=-1)
+            .reshape(H, W, 3)
+        )  # [H, W, 3]
+    
+    points = (
+        -view_dirs.reshape(-1, 3) * norm.reshape(-1, 1) * depth_map.reshape(-1, 1) + c2w[:3, 3]
+    ).contiguous()
+
+    print(f"points shape: {points.shape}, reflection_dirs shape: {reflection_dirs.shape}")
+    
+    # now use SSR
+    ssr_map_flat = torch.zeros_like(img).reshape(H*W,-1)
+    
+    reflection_dirs = reflection_dirs.reshape(-1, 3)
+    points = points + reflection_dirs * 0.05
+    c2w_inv = c2w.inverse().contiguous()
+    camera_pos = c2w[:3, 3]
+    for step in range(300):
+        points = points + reflection_dirs * 0.05
+        ray_depth = torch.norm(points - camera_pos, p=2, dim=-1)
+        #ray_depth = ray_depth * norm.reshape(-1)
+        Q_1 = torch.cat([points, torch.ones(points.shape[0], 1, device=normal_map.device)], dim=-1)
+        point_camera_space = (c2w_inv @ Q_1.T).T[:, :3]
+        projected = (K_T @ point_camera_space.T).T
+        uv = projected[:, :2] / projected[:, 2:3]
+        u = uv[:, 0].round().long()
+        v = uv[:, 1].round().long()
+        #u = (x / w).int()
+        #v = (y / w).int()
+        #ray_depth = point_camera_space[:, 2]
+        #ray_depth = ray_depth * norm.reshape(-1)
+        valid_mask = (u >= 0) & (u < W) & (v >= 0) & (v < H)
+        ray_depth = torch.where(valid_mask, ray_depth, torch.tensor(float('inf'), device=normal_map.device))
+        valid_indices = torch.nonzero(valid_mask).squeeze(-1)
+        hit_mask = ray_depth[valid_indices] > depth_map[v[valid_indices], u[valid_indices]]
+        hit_indices = valid_indices[hit_mask]
+        t_v , t_u = hit_indices // W, hit_indices % W
+        ssr_map_flat[hit_indices, :] = img[v[hit_indices], u[hit_indices], :]
+        #reflection_dirs[hit_indices] = torch.tensor([0.0, 0.0, 0.0], device=normal_map.device)
+
+
+        ssr_map = ssr_map_flat.reshape(H, W, -1)
+        import matplotlib.pyplot as plt
+        import os
+        path = "results/list_renderer/output/ssr_debug"
+        os.makedirs(path, exist_ok=True)
+        ray_depth_img = ray_depth.reshape(H, W).cpu().numpy()
+        reflection_dirs_img = reflection_dirs.reshape(H, W, 3).cpu().numpy()
+        max_depth = depth_map.max()
+        min_depth = depth_map.min()
+        fig = plt.figure(figsize=(10, 10))
+        ax=fig.add_subplot(1, 2, 1)
+        ax.imshow(depth_map.cpu().numpy(), cmap='viridis', vmin=min_depth, vmax=max_depth)
+        ax.set_title(f"Depth Map Step {step}")
+        ax.axis('off')
+        ax=fig.add_subplot(1, 2, 2)
+        ax.imshow(ray_depth_img, cmap='viridis', vmin=min_depth, vmax=max_depth)
+        ax.set_title(f"Ray Depth Step {step}")
+        ax.axis('off')
+
+        #ax=fig.add_subplot(2, 2, 3)
+        #ax.imshow(ssr_map.cpu().numpy(), cmap='viridis', vmin=0, vmax=1)
+        #ax.set_title(f"SSR Map Step {step}")
+        #ax.axis('off')
+
+        #ax=fig.add_subplot(2, 2, 3)
+        #ax.imshow(normal_map.cpu().numpy(), cmap='viridis', vmin=-1, vmax=1)
+        #ax.set_title(f"Normal Map Step {step}")
+        #ax.axis('off')
+
+
+        #ax=fig.add_subplot(2, 2, 4)
+        #ax.imshow(reflection_dirs_img, cmap='viridis', vmin=-1, vmax=1)
+        #ax.set_title(f"Reflection Dirs Step {step}")
+        #ax.axis('off')
+
+        plt.tight_layout()
+        plt.savefig(f"{path}/ssr_debug_step_{step:04d}.png")
+        plt.close(fig)
+        #plt.imsave(f"{path}/ssr_map_step_{step:04d}.png", depth_map.cpu().numpy(), cmap='viridis')
+        #plt.imsave(f"{path}/ssr_map_step_{step:04d}_2.png", ray_depth_img, cmap='viridis')
+    
+    exit(0)
+    ssr_map = ssr_map_flat.reshape(H, W, -1)
+    return ssr_map       
+
 
 

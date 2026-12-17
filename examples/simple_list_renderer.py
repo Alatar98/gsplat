@@ -189,9 +189,6 @@ def render_video(ply, output_dir, objects, camera_path):
             
             shadow, distance_to_light, closest_depth = pp.get_lighting(gaussian_scene, light_position, camera_c2w, K_T)
             shadow = shadow.squeeze(0)
-            max_distance = distance_to_light.max()
-            min_distance = distance_to_light.min()
-            renders = render * (distance_to_light / max_distance)
 
             dist_to_loght_path = Path(output_dir) / ply_name / f"distance_to_light/distance_to_light_{i:04d}.png"
             dist_to_loght_path.parent.mkdir(parents=True, exist_ok=True)
@@ -223,8 +220,7 @@ def render_video(ply, output_dir, objects, camera_path):
             metallic_map = metallic_map - metallic_map.min()
             metallic_map = metallic_map / (metallic_map.max()-metallic_map.min())
             metallic_map = metallic_map.clamp(0, 1)
-            normal_map = (normal_map + 1.0) / 2.0
-            normal_map = normal_map.clamp(0, 1)
+            normal_map_img = (normal_map + 1.0) / 2.0
 
             metallic_map_path = Path(output_dir) / ply_name / f"metallic_map/metallic_map_{i:04d}.png"
             metallic_map_path.parent.mkdir(parents=True, exist_ok=True)
@@ -233,8 +229,17 @@ def render_video(ply, output_dir, objects, camera_path):
 
             normal_map_path = Path(output_dir) / ply_name / f"normal_map/normal_map_{i:04d}.png"
             normal_map_path.parent.mkdir(parents=True, exist_ok=True)
-            plt.imsave(normal_map_path, normal_map.cpu().numpy(), cmap='viridis')
+            plt.imsave(normal_map_path, normal_map_img.cpu().numpy(), cmap='viridis')
             #print(f"Saved normal map frame {i} to {normal_map_path}")
+
+
+            depth_map = pp.get_depth_map(gaussian_scene.splats, camera_c2w, K_T).cpu()  # [H, W, 1]
+            ssr_map = pp.get_ssr(render.cuda(), depth_map.cuda().squeeze(), normal_map.cuda(), camera_c2w, K_T)
+
+            ssr_map_path = Path(output_dir) / ply_name / f"ssr_map/ssr_map_{i:04d}.png"
+            ssr_map_path.parent.mkdir(parents=True, exist_ok=True)
+            plt.imsave(ssr_map_path, ssr_map.cpu().numpy(), cmap='viridis')
+            #print(f"Saved SSR map frame {i} to {ssr_map_path}")
 
         #save depth image
 
@@ -302,6 +307,17 @@ def render_video(ply, output_dir, objects, camera_path):
             video_writer.write(frame)
         video_writer.release()
         print(f"Saved normal map video to {video_normal_path}")
+
+    video_ssr_path = Path(output_dir) / ply_name / f"video_ssr.mp4"
+    frame_files = sorted((Path(output_dir) / ply_name / "ssr_map").glob("ssr_map_*.png"))
+    if frame_files:
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        video_writer = cv2.VideoWriter(str(video_ssr_path), fourcc, 30, (width, height))
+        for frame_file in frame_files:
+            frame = cv2.imread(str(frame_file))
+            video_writer.write(frame)
+        video_writer.release()
+        print(f"Saved SSR map video to {video_ssr_path}")
 
 
 
