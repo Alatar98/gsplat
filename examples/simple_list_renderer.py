@@ -184,7 +184,7 @@ def render_video(ply, output_dir, objects, camera_path):
         light_position = np.array([-2.53230335, 1.39110646, -1.51718393], dtype=np.float32)
         #light_position = None
         if light_position is None:
-            renders = render.cpu().numpy()
+            renders = render
         else:
             
             shadow, distance_to_light, closest_depth = pp.get_lighting(gaussian_scene, light_position, camera_c2w, K_T)
@@ -199,7 +199,7 @@ def render_video(ply, output_dir, objects, camera_path):
             plt.imsave(closest_depth_path, closest_depth.squeeze().cpu().numpy(), cmap='viridis')
 
             renders = torch.where((shadow == 0.0).unsqueeze(-1), render, render * 0.2)
-            renders = renders.cpu().numpy()
+            
 
             
             shd_img_path = Path(output_dir) / ply_name / f"shadow/shadow_{i:04d}.png"
@@ -212,19 +212,21 @@ def render_video(ply, output_dir, objects, camera_path):
             metallic_map, normal_map = pp.get_metallic_map(gaussian_scene, ply, camera_c2w, K_T, objects_data=objects_data, i=i)
             obj_map = pp.get_object_map(gaussian_scene, camera_c2w, K_T)
 
+            obj_map_img = obj_map/obj_map.max()
+            obj_map_img = obj_map_img.clamp(0, 1)
             obj_map_path = Path(output_dir) / ply_name / f"object_map/object_map_{i:04d}.png"
             obj_map_path.parent.mkdir(parents=True, exist_ok=True)
-            plt.imsave(obj_map_path, obj_map.cpu().numpy(), cmap='viridis')
+            plt.imsave(obj_map_path, obj_map_img.cpu().numpy(), cmap='viridis')
             #print(f"Saved object map frame {i} to {obj_map_path}")
             
-            metallic_map = metallic_map - metallic_map.min()
-            metallic_map = metallic_map / (metallic_map.max()-metallic_map.min())
-            metallic_map = metallic_map.clamp(0, 1)
+            metallic_map_img = metallic_map - metallic_map.min()
+            metallic_map_img = metallic_map_img / (metallic_map.max()-metallic_map.min())
+            metallic_map_img = metallic_map_img.clamp(0, 1)
             normal_map_img = (normal_map + 1.0) / 2.0
 
             metallic_map_path = Path(output_dir) / ply_name / f"metallic_map/metallic_map_{i:04d}.png"
             metallic_map_path.parent.mkdir(parents=True, exist_ok=True)
-            plt.imsave(metallic_map_path, metallic_map.cpu().numpy(), cmap='viridis')
+            plt.imsave(metallic_map_path, metallic_map_img.cpu().numpy(), cmap='viridis')
             #print(f"Saved metallic map frame {i} to {metallic_map_path}")
 
             normal_map_path = Path(output_dir) / ply_name / f"normal_map/normal_map_{i:04d}.png"
@@ -241,6 +243,32 @@ def render_video(ply, output_dir, objects, camera_path):
             plt.imsave(ssr_map_path, ssr_map.cpu().numpy(), cmap='viridis')
             #print(f"Saved SSR map frame {i} to {ssr_map_path}")
 
+            ssr_object_map = pp.get_object_ssr(render.cuda(), depth_map.cuda().squeeze(), normal_map.cuda(), obj_map.cuda(), camera_c2w, K_T)
+
+            ssr_object_map_path = Path(output_dir) / ply_name / f"ssr_object_map/ssr_object_map_{i:04d}.png"
+            ssr_object_map_path.parent.mkdir(parents=True, exist_ok=True)
+            plt.imsave(ssr_object_map_path, ssr_object_map.cpu().numpy(), cmap='viridis')
+            #print(f"Saved SSR object map frame {i} to {ssr_object_map_path}")
+
+            METALLIC_THRESHOLD = 0.3
+            METALLIC_MAX = 15
+            METALLIC_MIN = -15
+            print(f"METALLIC_max: {metallic_map.max()}, METALLIC_min: {metallic_map.min()}")
+            metallic_range = METALLIC_MAX - METALLIC_MIN
+            
+            object_reflections = torch.where((metallic_map > METALLIC_THRESHOLD), ssr_object_map, torch.zeros_like(ssr_object_map))
+            metallic_clamped = torch.clamp(metallic_map, METALLIC_MIN, METALLIC_MAX)
+            metallic_clamped = metallic_clamped - METALLIC_MIN
+            object_reflections_combined = renders*(1-metallic_clamped/metallic_range) + object_reflections*(metallic_clamped/metallic_range)
+
+            object_reflections_img = object_reflections.cpu().numpy()
+            object_reflections_path = Path(output_dir) / ply_name / f"object_reflections/object_reflections_{i:04d}.png"
+            object_reflections_path.parent.mkdir(parents=True, exist_ok=True)
+            plt.imsave(object_reflections_path, object_reflections_img, cmap='viridis')
+            #print(f"Saved object reflections frame {i} to {object_reflections_path}")
+
+            renders = torch.where((object_reflections.sum(dim=-1) > 0.1)[..., None], object_reflections_combined, renders)
+
         #save depth image
 
         #TODO s:
@@ -255,7 +283,7 @@ def render_video(ply, output_dir, objects, camera_path):
         #depth_image = (depth.cpu().numpy() * 255).astype("uint8")
         #imageio.imwrite(depth_output_path, depth)
         #print(f"Saved depth frame {i} to {depth_output_path}")
-
+        renders = renders.cpu().numpy()
         output_path = Path(output_dir) / ply_name / f"frames/frame_{i:04d}.png"
         output_path.parent.mkdir(parents=True, exist_ok=True)
         
@@ -318,6 +346,28 @@ def render_video(ply, output_dir, objects, camera_path):
             video_writer.write(frame)
         video_writer.release()
         print(f"Saved SSR map video to {video_ssr_path}")
+
+    video_ssr_object_path = Path(output_dir) / ply_name / f"video_ssr_object.mp4"
+    frame_files = sorted((Path(output_dir) / ply_name / "ssr_object_map").glob("ssr_object_map_*.png"))
+    if frame_files:
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        video_writer = cv2.VideoWriter(str(video_ssr_object_path), fourcc, 30, (width, height))
+        for frame_file in frame_files:
+            frame = cv2.imread(str(frame_file))
+            video_writer.write(frame)
+        video_writer.release()
+        print(f"Saved SSR object map video to {video_ssr_object_path}")
+
+    video_object_reflections_path = Path(output_dir) / ply_name / f"video_object_reflections.mp4"
+    frame_files = sorted((Path(output_dir) / ply_name / "object_reflections").glob("object_reflections_*.png"))
+    if frame_files:
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        video_writer = cv2.VideoWriter(str(video_object_reflections_path), fourcc, 30, (width, height))
+        for frame_file in frame_files:
+            frame = cv2.imread(str(frame_file))
+            video_writer.write(frame)
+        video_writer.release()
+        print(f"Saved object reflections video to {video_object_reflections_path}")
 
 
 
