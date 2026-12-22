@@ -638,7 +638,9 @@ def get_object_ssr(img, depth_map, normal_map, object_map, camera_c2w, K_T):
         hit_mask = ray_depth[valid_indices] > depth_map[v[valid_indices], u[valid_indices]]
         hit_indices = valid_indices[hit_mask]
         h_map, w_map = hit_indices // W, hit_indices % W
-        obj_hit_mask = object_map[v[hit_indices], u[hit_indices], 0] != object_map[h_map, w_map, 0]
+        obj_hit_mask = object_map[v[hit_indices], u[hit_indices], 0] > 0.5
+        obj_hit_mask2 = abs(object_map[v[hit_indices], u[hit_indices], 0] - object_map[h_map, w_map, 0]) > 0.2
+        obj_hit_mask = obj_hit_mask & obj_hit_mask2
         obj_hit_indices = hit_indices[obj_hit_mask]
         ssr_map_flat[obj_hit_indices, :] = img[v[obj_hit_indices], u[obj_hit_indices], :]
         reflection_dirs[hit_indices] = torch.tensor([0.0, 0.0, 0.0], device=normal_map.device)
